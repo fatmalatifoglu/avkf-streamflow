@@ -1,0 +1,23 @@
+cff-version: 1.2.0
+message: "If you use this code, please cite the article below."
+title: "AVKF: causal adaptive Vold-Kalman filtering for daily streamflow forecasting (code and data)"
+authors:
+  - family-names: "Latifoğlu"
+    given-names: "Levent"
+    affiliation: "Department of Civil Engineering, Erciyes University"
+  - family-names: "Latifoğlu"
+    given-names: "Fatma"
+    affiliation: "Department of Biomedical Engineering, Erciyes University"
+license: MIT
+repository-code: "https://github.com/fatmalatifoglu/avkf-streamflow"
+preferred-citation:
+  type: article
+  authors:
+    - family-names: "Latifoğlu"
+      given-names: "Levent"
+    - family-names: "Latifoğlu"
+      given-names: "Fatma"
+  title: "Causal adaptive Vold-Kalman filtering for daily streamflow forecasting: a leakage-free multi-catchment comparison with window-based signal decomposition"
+  year: 2026
+  journal: "Stochastic Environmental Research and Risk Assessment"
+  doi: "10.1007/s00477-026-03435-4"
