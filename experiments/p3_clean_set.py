@@ -1,0 +1,87 @@
+# -*- coding: utf-8 -*-
+"""Sayisal olarak sabit AVKF bilesenlerinin cikarilmasi kuralinin (p3_clean.py, ana kumede tanimlandi: egitim std < seviye std'sinin %1'i)
+onay kumelerinde (kaydir, yeni) DEGISTIRILMEDEN uygulanmasi. Varyantlar: AVKF+SS-c, AVKF-c.
+
+  python p3_clean_set.py --tag kaydir --site 02177000=<klasor> ...
+"""
+from __future__ import annotations
+
+import os
+for _v in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
+    os.environ.setdefault(_v, "1")
+
+import argparse
+import json
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+from joblib import Parallel, delayed
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import p3_avkf_vs_cavkf as P  # noqa: E402
+from avkf import VKFState  # noqa: E402
+
+A = P.A
+THR = 0.01  # p3_clean.py ile ayni, degistirilmedi
+
+
+QU_ZERO = 1e-8  # Kural B: ML q_u bu degerin (= R alt siniri) altindaysa AR artigi "varyansi sifir kestirilmis" sayilir ve cikarilir
+
+
+def run_site(tag, sid, resdir, n_jobs, rule="A"):
+    out = P.OUT / tag
+    pf = out / (f"preds_clean_{sid}.npz" if rule == "A" else f"preds_cleanB_{sid}.npz")
+    if pf.exists():
+        print(f"[{tag}:{sid}] hazir", flush=True)
+        return
+    t0 = time.time()
+    z = np.load(Path(resdir) / f"istasyon_{sid}.npz", allow_pickle=True)
+    dates = np.array(z["dates"], dtype="datetime64[D]")
+    q = np.asarray(z["q"], dtype=float)
+    y = np.log(q)
+    vs, ts = int(z["val_start"]), int(z["test_start"])
+    origins = np.asarray(z["origins"]).astype(int)
+    p = json.loads((out / f"avkf_params_{sid}.json").read_text())
+    m = VKFState(A.AVKF_FREQS, np.asarray(p["q_env"], float), p["q_slope"], p["q_u"], p["R"], p["phi"], p["rho"])
+    run = m.filter(y, horizons=A.HORIZONS)
+    comps = run["comps"]
+    sd = comps[60:vs].std(axis=0)
+    keep = [k for k in range(comps.shape[1]) if sd[k] >= THR * sd[0]]
+    if rule == "B":
+        keep = [0, 1, 2] + ([3] if p["q_u"] >= QU_ZERO else [])
+    print(f"[{tag}:{sid}] kural {rule}  q_u {p['q_u']:.1e}  bilesen std {np.array2string(sd, precision=3)} -> tutulan {keep}", flush=True)
+    feat = np.vstack([np.concatenate([comps[t - lag + 1, keep] for lag in A.LAGS]) for t in origins])
+    jobs = []
+    for h in P.HZ:
+        tgt = origins + h
+        tr_m, va_m, te_m = tgt < vs, (tgt >= vs) & (tgt < ts), tgt >= ts
+        assert np.allclose(q[tgt[te_m]], z[f"obs_h{h}"]), "obs uyusmuyor"
+        X0 = np.hstack([feat, A.season(dates, tgt)])
+        Xss = np.hstack([X0, run["forecasts"][h][origins][:, None]])
+        yt = y[tgt]
+        for lrn in ("ANN", "SVR", "GPR"):
+            jobs.append((h, "AVKF+SS-c", lrn, Xss, yt, tr_m, va_m, te_m, None, origins))
+            jobs.append((h, "AVKF-c", lrn, X0, yt, tr_m, va_m, te_m, None, origins))
+    res = Parallel(n_jobs=n_jobs)(delayed(P.task)(*j) for j in jobs)
+    store = {f"pred_h{h}_{v}-{l}": pred for h, v, l, pred, mode, dt in res}
+    np.savez_compressed(pf, **store, keep=np.array(keep), comp_sd=sd)
+    for h, v, l, pred, mode, dt in res:
+        obs = z[f"obs_h{h}"]
+        rm = float(np.sqrt(np.mean((pred - obs) ** 2)))
+        rr = float(np.sqrt(np.mean((z[f"pred_h{h}_{l}"] - obs) ** 2)))
+        print(f"  [{tag}:{sid}] h={h} {l:3s} {v:10s} RMSE {rm:9.3f}  Raw {rr:9.3f}  ({100 * (rm / rr - 1):+.1f}%)", flush=True)
+    print(f"[{tag}:{sid}] bitti {(time.time() - t0) / 60:.1f} dk", flush=True)
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--tag", required=True)
+    ap.add_argument("--site", action="append", required=True)
+    ap.add_argument("--n-jobs", type=int, default=2)
+    ap.add_argument("--rule", default="A", choices=("A", "B"))
+    a = ap.parse_args()
+    for s in a.site:
+        sid, d = s.split("=", 1)
+        run_site(a.tag, sid, d, a.n_jobs, a.rule)
